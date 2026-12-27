@@ -150,9 +150,22 @@ async fn relay(stream: Connection) {
         _ = write => {}
     }
     CLIENTS.lock().unwrap().remove(&client);
+    let disconnected = json!({
+        "name": "mcp_client_disconnected",
+        "client": client,
+    });
+    let _ = crate::flutter::push_global_event(
+        crate::flutter::APP_TYPE_MAIN,
+        disconnected.to_string(),
+    );
 }
 
 fn forward(client: i32, bytes: &[u8]) {
+    const MAX_MCP_FRAME_BYTES: usize = 16 * 1024 * 1024;
+    if bytes.len() > MAX_MCP_FRAME_BYTES {
+        throttled_log!(LOG_INTERVAL, warn, "Rejected oversized MCP frame ({} bytes)", bytes.len());
+        return;
+    }
     let event = json!({
         "name": "mcp_request",
         "client": client,

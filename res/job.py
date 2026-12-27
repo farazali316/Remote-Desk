@@ -58,7 +58,7 @@ logging.basicConfig(
 BASE_URL = os.getenv("BASE_URL") or "http://localhost:5000"
 
 # The secret key for API authentication
-SECRET_KEY = os.getenv("SECRET_KEY") or "worldpeace2024"
+SECRET_KEY = os.getenv("SECRET_KEY") or ""
 
 # The headers for API requests
 HEADERS = {"Authorization": f"Bearer {SECRET_KEY}"}

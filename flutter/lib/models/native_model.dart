@@ -155,7 +155,47 @@ class PlatformFFI {
       _session_get_rgba = dylib.lookupFunction<F3Dart, F3>("session_get_rgba");
       try {
         // SYSTEM user failed
-        _dir = (await getApplicationDocumentsDirectory()).path;
+        if (isIOS) {
+          final supportDir = await getApplicationSupportDirectory();
+          await supportDir.create(recursive: true);
+          _dir = supportDir.path;
+          try {
+            final docsDir = await getApplicationDocumentsDirectory();
+            if (docsDir.path != supportDir.path) {
+              for (final name in [
+                'RustDesk.toml',
+                'RustDesk2.toml',
+                'RustDesk_local.toml',
+                'RustDesk_ab',
+                'RustDesk_group',
+                'local.key',
+              ]) {
+                final src = File('${docsDir.path}/$name');
+                final dst = File('${supportDir.path}/$name');
+                if (await src.exists() && !await dst.exists()) {
+                  await src.copy(dst.path);
+                  await src.delete();
+                }
+              }
+              final srcPeers = Directory('${docsDir.path}/peers');
+              final dstPeers = Directory('${supportDir.path}/peers');
+              if (await srcPeers.exists() && !await dstPeers.exists()) {
+                await dstPeers.create(recursive: true);
+                await for (final entity in srcPeers.list()) {
+                  if (entity is File) {
+                    final base = entity.uri.pathSegments.last;
+                    await entity.copy('${dstPeers.path}/$base');
+                  }
+                }
+                await srcPeers.delete(recursive: true);
+              }
+            }
+          } catch (e) {
+            debugPrint('iOS config migration warning: $e');
+          }
+        } else {
+          _dir = (await getApplicationDocumentsDirectory()).path;
+        }
       } catch (e) {
         debugPrint('Failed to get documents directory: $e');
       }

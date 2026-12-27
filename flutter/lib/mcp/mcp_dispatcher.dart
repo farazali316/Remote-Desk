@@ -564,6 +564,10 @@ class McpDispatcher {
         (a) async {
           final value = _requireString(a, 'text');
           final delay = _optionalInt(a, 'delay_ms').clamp(0, 200);
+          if (value.runes.length > 4096) {
+            throw McpToolException(
+                '`text` is longer than 4096 characters; split it into several calls.');
+          }
           if (delay > 0 && value.runes.length > kMcpMaxTypeChars) {
             throw McpToolException('`text` is longer than $kMcpMaxTypeChars '
                 'characters; split it into several calls.');
@@ -619,6 +623,10 @@ class McpDispatcher {
         _input,
         (a) async {
           final value = _requireString(a, 'text');
+          if (value.length > 65536) {
+            throw McpToolException(
+                '`text` exceeds the 65536-character paste limit.');
+          }
           final paste = a['paste'] ?? true;
           if (paste is! bool) {
             throw McpToolException('Missing or invalid argument: paste');
@@ -797,7 +805,7 @@ class McpDispatcher {
       return jsonEncode(_error(null, -32700, 'Parse error'));
     }
     if (decoded is List) {
-      if (decoded.isEmpty) {
+      if (decoded.isEmpty || decoded.length > 16) {
         return jsonEncode(_error(null, -32600, 'Invalid Request'));
       }
       final out = <Map<String, dynamic>>[];

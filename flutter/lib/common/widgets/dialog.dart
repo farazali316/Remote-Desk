@@ -2269,6 +2269,7 @@ void changeBot({Function()? callback}) async {
 
     final codeField = TextField(
       autofocus: true,
+      obscureText: true,
       controller: controller,
       decoration: InputDecoration(
         hintText: translate('Token'),

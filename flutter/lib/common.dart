@@ -1134,17 +1134,32 @@ class CustomAlertDialog extends StatelessWidget {
 
 Widget createDialogContent(String text) {
   final RegExp linkRegExp = RegExp(r'(https?://[^\s]+)');
-  bool hasLink = linkRegExp.hasMatch(text);
+  bool isTrustedUrl(String raw) {
+    final cleaned = raw.replaceAll(RegExp(r'[.,;!?]+$'), '');
+    final uri = Uri.tryParse(cleaned);
+    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
+      return false;
+    }
+    final host = uri.host.toLowerCase();
+    return host == 'rustdesk.com' ||
+        host.endsWith('.rustdesk.com') ||
+        (host == 'github.com' &&
+            uri.path.toLowerCase().startsWith('/rustdesk/'));
+  }
 
-  // Early return: no link, use default theme color
-  if (!hasLink) {
+  final matches = linkRegExp
+      .allMatches(text)
+      .where((m) => isTrustedUrl(m.group(0) ?? ''))
+      .toList();
+
+  if (matches.isEmpty) {
     return SelectableText(text, style: const TextStyle(fontSize: 15));
   }
 
   final List<TextSpan> spans = [];
   int start = 0;
 
-  linkRegExp.allMatches(text).forEach((match) {
+  for (final match in matches) {
     if (match.start > start) {
       spans.add(TextSpan(text: text.substring(start, match.start)));
     }
@@ -1158,11 +1173,14 @@ Widget createDialogContent(String text) {
         ..onTap = () {
           String linkText = match.group(0) ?? '';
           linkText = linkText.replaceAll(RegExp(r'[.,;!?]+$'), '');
-          launchUrl(Uri.parse(linkText));
+          final uri = Uri.tryParse(linkText);
+          if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+            launchUrl(uri);
+          }
         },
     ));
     start = match.end;
-  });
+  }
 
   if (start < text.length) {
     spans.add(TextSpan(text: text.substring(start)));
@@ -1245,8 +1263,9 @@ void msgBox(SessionID sessionId, String type, String title, String text,
   }
 
   jumplink() {
-    if (link.startsWith('http')) {
-      launchUrl(Uri.parse(link));
+    final uri = Uri.tryParse(link);
+    if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+      launchUrl(uri);
     }
   }
 
@@ -1616,7 +1635,11 @@ String translate(String name) {
 // sciter: Does not have the function, but it should be kept the same.
 bool option2bool(String option, String value) {
   bool res;
-  if (option.startsWith("enable-")) {
+  if (option == kOptionEnableLanDiscovery ||
+      option == kOptionEnableCheckUpdate ||
+      option == kOptionEnableTunnel) {
+    res = value == "Y";
+  } else if (option.startsWith("enable-")) {
     res = value != "N";
   } else if (option.startsWith("allow-") ||
       option == kOptionStopService ||
@@ -3675,27 +3698,33 @@ Future<bool> setServerConfig(
     controllers[3].text = config.key;
   }
   // id
-  if (config.idServer.isNotEmpty && errMsgs != null) {
-    errMsgs[0].value = translate(await bind.mainTestIfValidServer(
+  if (config.idServer.isNotEmpty) {
+    final err = translate(await bind.mainTestIfValidServer(
         server: config.idServer, testWithProxy: true));
-    if (errMsgs[0].isNotEmpty) {
+    if (errMsgs != null) errMsgs[0].value = err;
+    if (err.isNotEmpty) {
       return false;
     }
   }
   // relay
-  if (config.relayServer.isNotEmpty && errMsgs != null) {
-    errMsgs[1].value = translate(await bind.mainTestIfValidServer(
+  if (config.relayServer.isNotEmpty) {
+    final err = translate(await bind.mainTestIfValidServer(
         server: config.relayServer, testWithProxy: true));
-    if (errMsgs[1].isNotEmpty) {
+    if (errMsgs != null) errMsgs[1].value = err;
+    if (err.isNotEmpty) {
       return false;
     }
   }
   // api
-  if (config.apiServer.isNotEmpty && errMsgs != null) {
-    if (!config.apiServer.startsWith('http://') &&
-        !config.apiServer.startsWith('https://')) {
-      errMsgs[2].value =
-          '${translate("API Server")}: ${translate("invalid_http")}';
+  if (config.apiServer.isNotEmpty) {
+    final apiUri = Uri.tryParse(config.apiServer);
+    if (apiUri == null ||
+        (apiUri.scheme != 'http' && apiUri.scheme != 'https') ||
+        apiUri.host.isEmpty) {
+      if (errMsgs != null) {
+        errMsgs[2].value =
+            '${translate("API Server")}: ${translate("invalid_http")}';
+      }
       return false;
     }
   }

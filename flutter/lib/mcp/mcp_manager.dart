@@ -16,6 +16,7 @@ import 'mcp_utils.dart';
 
 /// Requests from `rustdesk --mcp` processes, relayed by the native listener.
 const String _kMcpRequestEvent = 'mcp_request';
+const String _kMcpClientDisconnectedEvent = 'mcp_client_disconnected';
 
 class McpServerManager {
   McpServerManager._();
@@ -68,6 +69,8 @@ class McpServerManager {
     _dispatcher = McpDispatcher(backend);
     platformFFI.registerEventHandler(
         _kMcpRequestEvent, _kMcpRequestEvent, _onRequest);
+    platformFFI.registerEventHandler(_kMcpClientDisconnectedEvent,
+        _kMcpClientDisconnectedEvent, _onClientDisconnected);
     final error = await bind.mainStartMcpServer();
     if (error.isNotEmpty) {
       await _stop();
@@ -78,11 +81,24 @@ class McpServerManager {
 
   Future<void> _onRequest(Map<String, dynamic> evt) async {
     final dispatcher = _dispatcher;
+    final backend = _backend;
     final client = evt['client'];
     final body = evt['body'];
-    if (dispatcher == null || client is! int || body is! String) return;
-    final reply = await dispatcher.handleRaw(body);
+    if (dispatcher == null ||
+        backend == null ||
+        client is! int ||
+        body is! String) {
+      return;
+    }
+    final reply =
+        await backend.runAsClient(client, () => dispatcher.handleRaw(body));
     if (reply != null) await bind.mainMcpReply(client: client, body: reply);
+  }
+
+  Future<void> _onClientDisconnected(Map<String, dynamic> evt) async {
+    final client = evt['client'];
+    if (client is! int) return;
+    await _backend?.onClientDisconnected(client);
   }
 
   /// The user took a session back from the agent in its window.
@@ -97,6 +113,8 @@ class McpServerManager {
     _backend = null;
     _listening = false;
     platformFFI.unregisterEventHandler(_kMcpRequestEvent, _kMcpRequestEvent);
+    platformFFI.unregisterEventHandler(
+        _kMcpClientDisconnectedEvent, _kMcpClientDisconnectedEvent);
     try {
       await bind.mainStopMcpServer();
     } finally {

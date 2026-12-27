@@ -48,7 +48,6 @@
     "--share=network",
     "--filesystem=home",
     "--device=dri",
-    "--socket=pulseaudio",
-    "--talk-name=org.freedesktop.Flatpak"
+    "--socket=pulseaudio"
   ]
 }

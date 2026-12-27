@@ -2621,8 +2621,24 @@ impl<T: InvokeUiSession> Remote<T> {
                         log::warn!("Message box ignore link {} for security", &link);
                         link = "".to_string();
                     }
+                    let msgtype = match msgbox.msgtype.as_str() {
+                        "custom"
+                        | "custom-nocancel"
+                        | "custom-nocancel-nook"
+                        | "custom-nocancel-hasclose"
+                        | "custom-nocancel-nook-hasclose"
+                        | "custom-has-close"
+                        | "custom-nook-nocancel-hasclose"
+                        | "nook-nocancel-hasclose"
+                        | "error"
+                        | "info" => msgbox.msgtype.as_str(),
+                        other => {
+                            log::warn!("Message box downgraded disallowed remote msgtype '{}'", other);
+                            "custom-nocancel-hasclose"
+                        }
+                    };
                     self.handler
-                        .msgbox(&msgbox.msgtype, &msgbox.title, &msgbox.text, &link);
+                        .msgbox(msgtype, &msgbox.title, &msgbox.text, &link);
                 }
                 Some(message::Union::VoiceCallRequest(request)) => {
                     if request.is_connect {

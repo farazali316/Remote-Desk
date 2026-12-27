@@ -1,0 +1,27 @@
+name: Personal Hardened Build (Windows / macOS / RPi / Android / iOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag name for uploaded artifacts/release"
+        required: true
+        default: "personal-hardened"
+      upload_release:
+        description: "Publish artifacts to a GitHub prerelease (Windows, macOS, RPi Linux ARM64, Android, iOS)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-personal:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/flutter-build.yml
+    with:
+      upload-artifact: ${{ inputs.upload_release }}
+      upload-tag: ${{ inputs.release_tag }}
+      publish-update-metadata: false
+      skip-legacy: true

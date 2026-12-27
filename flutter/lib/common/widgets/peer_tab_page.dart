@@ -560,7 +560,10 @@ class _PeerTabPageState extends State<PeerTabPage>
         ),
         onTap: () async {
           final url = await bind.mainGetApiServer();
-          if (await canLaunchUrlString(url)) {
+          final uri = Uri.tryParse(url);
+          if (uri != null &&
+              (uri.scheme == 'http' || uri.scheme == 'https') &&
+              await canLaunchUrlString(url)) {
             launchUrlString(url);
           }
         });

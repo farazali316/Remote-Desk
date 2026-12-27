@@ -78,11 +78,44 @@ class RustDeskMcpBackend implements McpBackend {
     return _callWindowId(windowId, method, args, timeout);
   }
 
+  static final Object _kClientZoneKey = Object();
+
+  int? get _currentClient {
+    final c = Zone.current[_kClientZoneKey];
+    return c is int ? c : null;
+  }
+
+  Future<T> runAsClient<T>(int clientId, Future<T> Function() body) =>
+      runZoned(body, zoneValues: {_kClientZoneKey: clientId});
+
+  bool _ownsConnection(String connectionId) {
+    final client = _currentClient;
+    if (client == null) return true;
+    return _grantOwner[connectionId] == client;
+  }
+
+  Future<void> onClientDisconnected(int clientId) async {
+    final owned = _grantOwner.entries
+        .where((e) => e.value == clientId)
+        .map((e) => e.key)
+        .toList();
+    if (owned.isEmpty) return;
+    for (final connectionId in owned) {
+      _grantOwner.remove(connectionId);
+      _controlRequests.remove(connectionId);
+      await _releaseConnection(connectionId);
+    }
+    await _refreshControl();
+  }
+
   @override
   Future<List<Map<String, dynamic>>> listAgentSessions() async => [
         for (final s in await listSessions())
-          if (_input.containsKey(bind.sessionMcpConnectionId(
-              sessionId: UuidValue(s['session_id'] as String))))
+          if (() {
+            final cid = bind.sessionMcpConnectionId(
+                sessionId: UuidValue(s['session_id'] as String));
+            return _input.containsKey(cid) && _ownsConnection(cid);
+          }())
             s
       ];
 
@@ -185,6 +218,7 @@ class RustDeskMcpBackend implements McpBackend {
   Future<void>? _lastScreenshot;
 
   final Map<String, McpInputState> _input = {};
+  final Map<String, int> _grantOwner = {};
 
   String _connectionId(String sessionId) {
     final id = bind.sessionMcpConnectionId(sessionId: UuidValue(sessionId));
@@ -192,8 +226,11 @@ class RustDeskMcpBackend implements McpBackend {
     return id;
   }
 
-  McpInputState? _inputFor(String sessionId) =>
-      _input[bind.sessionMcpConnectionId(sessionId: UuidValue(sessionId))];
+  McpInputState? _inputFor(String sessionId) {
+    final cid = bind.sessionMcpConnectionId(sessionId: UuidValue(sessionId));
+    if (!_ownsConnection(cid)) return null;
+    return _input[cid];
+  }
 
   // RustDesk can end a grant on its own, e.g. when a reconnect is not verified.
   bool _holds(String sessionId, McpInputState? input) =>
@@ -294,7 +331,24 @@ class RustDeskMcpBackend implements McpBackend {
       final failure = _openFailures.remove(peerId);
       if (failure != null) throw failure;
       for (final s in await listSessions()) {
-        if (s['peer_id'] == peerId) return s;
+        if (s['peer_id'] == peerId) {
+          final cid = bind.sessionMcpConnectionId(
+              sessionId: UuidValue(s['session_id'] as String));
+          if (_input.containsKey(cid) && _ownsConnection(cid)) {
+            return s;
+          }
+          final allowed = await approveConnect(peerId);
+          if (allowed == null) {
+            throw McpToolException('Connection approval timed out for $peerId.');
+          }
+          if (!allowed) {
+            throw McpToolException('The user denied the connection to $peerId.');
+          }
+          if (_currentClient != null) {
+            _grantOwner[cid] = _currentClient!;
+          }
+          return s;
+        }
       }
       // Listing sessions may have taken long enough for another call to
       // register its own opening; join that one instead of starting a second
@@ -501,6 +555,10 @@ class RustDeskMcpBackend implements McpBackend {
           'get the current session, then use request_control.');
     }
     _input[connectionId] = input;
+    final client = _currentClient;
+    if (client != null) {
+      _grantOwner[connectionId] = client;
+    }
     try {
       await _refreshControl();
       _checkGrant(sessionId, input);
@@ -544,6 +602,10 @@ class RustDeskMcpBackend implements McpBackend {
   @override
   Future<Map<String, dynamic>> getSession(String sessionId,
       {int waitMs = 0}) async {
+    final cid = _connectionId(sessionId);
+    if (!_ownsConnection(cid)) {
+      throw McpToolException('Unknown session_id: $sessionId');
+    }
     if (waitMs <= 0) return _find(sessionId);
     await _find(sessionId);
     return _waitForSettled(sessionId,

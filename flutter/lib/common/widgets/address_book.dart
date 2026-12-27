@@ -435,7 +435,10 @@ class _AddressBookState extends State<AddressBook> {
       if (!gFFI.abModel.legacyMode.value && canWrite)
         getEntry(translate("ab_web_console_tip"), () async {
           final url = await bind.mainGetApiServer();
-          if (await canLaunchUrlString(url)) {
+          final uri = Uri.tryParse(url);
+          if (uri != null &&
+              (uri.scheme == 'http' || uri.scheme == 'https') &&
+              await canLaunchUrlString(url)) {
             launchUrlString(url);
           }
         }),
