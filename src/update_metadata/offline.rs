@@ -60,6 +60,17 @@ pub(crate) fn verify_offline_update_metadata(
     signature_bytes: &[u8],
     requirements: OfflineUpdateMetadataRequirements<'_>,
 ) -> ResultType<VerifiedUpdateArtifact> {
+    let header: OfflineMetadataHeader =
+        serde_json::from_slice(metadata_bytes).context("invalid update metadata JSON")?;
+    if hbb_common::get_version_number(&header.version)
+        <= hbb_common::get_version_number(crate::VERSION)
+    {
+        bail!(
+            "offline update version {} is not newer than current version {}",
+            header.version,
+            crate::VERSION
+        );
+    }
     verify_offline_update_metadata_with_options(
         metadata_bytes,
         signature_bytes,

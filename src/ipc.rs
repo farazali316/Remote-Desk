@@ -1673,8 +1673,13 @@ pub(crate) fn authorize_mcp_client(stream: &Connection, postfix: &str) -> bool {
     return authorize_windows_main_ipc_connection(stream, postfix);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let _ = postfix;
         authorize_unix_main_ipc_connection(stream)
+            && (stream.peer_uid() == Some(0)
+                || ipc_auth::ensure_peer_executable_matches_current_by_pid_opt(
+                    stream.peer_pid(),
+                    postfix,
+                )
+                .is_ok())
     }
 }
 

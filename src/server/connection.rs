@@ -298,6 +298,7 @@ pub struct SessionKey {
     peer_id: String,
     name: String,
     session_id: u64,
+    ip: String,
 }
 
 #[derive(Clone, Debug)]
@@ -4618,25 +4619,25 @@ impl Connection<'_> {
             self.update_failure_with_scope(failure, true, 0, scope);
         }
 
-        if let Some(is_user) =
-            terminal_service::is_service_specified_user(&self.terminal_service_id)
-        {
-            if let Some(user_token) = &self.terminal_user_token {
-                let has_service_token = user_token.to_terminal_service_token().is_some();
-                if is_user != has_service_token {
-                    log::error!(
-                        "Terminal service user mismatch: ip={} conn_id={} service_is_user={} has_service_token={}. The service ID may have been manually changed in the configuration, causing validation to fail.",
-                        self.ip,
-                        self.inner.id(),
-                        is_user,
-                        has_service_token
-                    );
-                    // No need to translate the following message, because it is in an abnormal case.
-                    self.send_login_error("Terminal service user mismatch detected.")
-                        .await;
-                    sleep(1.).await;
-                    return Some(false);
-                }
+        if let Some(user_token) = &self.terminal_user_token {
+            let has_service_token = user_token.to_terminal_service_token().is_some();
+            if terminal_service::service_owner_matches(
+                &self.terminal_service_id,
+                has_service_token,
+                &self.terminal_owner_identity(),
+            ) == Some(false)
+            {
+                log::error!(
+                    "Terminal service user mismatch: ip={} conn_id={} has_service_token={}. The service ID may have been manually changed in the configuration, causing validation to fail.",
+                    self.ip,
+                    self.inner.id(),
+                    has_service_token
+                );
+                // No need to translate the following message, because it is in an abnormal case.
+                self.send_login_error("Terminal service user mismatch detected.")
+                    .await;
+                sleep(1.).await;
+                return Some(false);
             }
         }
         if is_terminal_os_login {
@@ -6228,6 +6229,7 @@ impl Connection<'_> {
             peer_id: self.lr.my_id.clone(),
             name: self.lr.my_name.clone(),
             session_id: self.lr.session_id,
+            ip: self.ip.clone(),
         }
     }
 
@@ -6718,6 +6720,17 @@ impl Connection<'_> {
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn terminal_owner_identity(&self) -> String {
+        let os_user = self.lr.os_login.username.trim();
+        let user = if !os_user.is_empty() {
+            format!("os:{}", os_user.to_ascii_lowercase())
+        } else {
+            format!("session:{}", crate::platform::get_active_username())
+        };
+        format!("{}:{}", self.lr.my_id, user)
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn init_terminal_service(&mut self) {
         debug_assert!(self.terminal_user_token.is_some());
         let Some(user_token) = self.terminal_user_token.clone() else {
@@ -6725,13 +6738,22 @@ impl Connection<'_> {
             log::error!("Terminal user token is not set.");
             return;
         };
-        if self.terminal_service_id.is_empty() {
+        let owner = self.terminal_owner_identity();
+        let has_token = user_token.to_terminal_service_token().is_some();
+        if self.terminal_service_id.is_empty()
+            || terminal_service::service_owner_matches(
+                &self.terminal_service_id,
+                has_token,
+                &owner,
+            ) == Some(false)
+        {
             self.terminal_service_id = terminal_service::generate_service_id();
         }
         let s = Box::new(terminal_service::new(
             self.terminal_service_id.clone(),
             self.terminal_persistent,
             user_token.to_terminal_service_token(),
+            owner,
         ));
         s.on_subscribe(self.inner.clone());
         self.terminal_generic_service = Some(s);
@@ -8456,6 +8478,7 @@ mod test {
             peer_id: peer.to_owned(),
             name: "".to_owned(),
             session_id,
+            ip: "127.0.0.1".to_owned(),
         };
         let conn = |conn_id, conn_type, session_key| AuthedConn {
             conn_id,

@@ -185,13 +185,10 @@ impl PortForwardMux {
 fn is_link_local_metadata(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => v4.is_link_local(),
-        std::net::IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                v4.is_link_local()
-            } else {
-                (v6.segments()[0] & 0xffc0) == 0xfe80
-            }
-        }
+        std::net::IpAddr::V6(v6) => match v6.segments() {
+            [0, 0, 0, 0, 0, 0xffff, hi, _] => ((hi >> 8) as u8) == 169 && (hi as u8) == 254,
+            [s0, ..] => (s0 & 0xffc0) == 0xfe80,
+        },
     }
 }
 

@@ -158,13 +158,32 @@ pub fn is_service_specified_user(service_id: &str) -> Option<bool> {
     get_service(service_id).map(|s| s.lock().unwrap().is_specified_user)
 }
 
+pub fn service_owner_matches(
+    service_id: &str,
+    is_specified_user: bool,
+    owner_identity: &str,
+) -> Option<bool> {
+    get_service(service_id).map(|s| {
+        let s = s.lock().unwrap();
+        s.is_specified_user == is_specified_user && s.owner_identity == owner_identity
+    })
+}
+
 /// Get or create a persistent terminal service
 fn get_or_create_service(
     service_id: String,
     is_persistent: bool,
     is_specified_user: bool,
+    owner_identity: String,
 ) -> Result<Arc<Mutex<PersistentTerminalService>>> {
     let mut services = TERMINAL_SERVICES.lock().unwrap();
+
+    if let Some(existing) = services.get(&service_id) {
+        let s = existing.lock().unwrap();
+        if s.is_specified_user != is_specified_user || s.owner_identity != owner_identity {
+            return Err(anyhow!("Terminal service owner mismatch"));
+        }
+    }
 
     // Check service limit
     if !services.contains_key(&service_id) && services.len() >= MAX_SERVICES {
@@ -186,6 +205,7 @@ fn get_or_create_service(
                 service_id.clone(),
                 is_persistent,
                 is_specified_user,
+                owner_identity,
             )))
         })
         .clone();
@@ -389,12 +409,14 @@ pub fn new(
     service_id: String,
     is_persistent: bool,
     user_token: Option<UserToken>,
+    owner_identity: String,
 ) -> GenericService {
     // Create the service with initial persistence setting
     allow_err!(get_or_create_service(
         service_id.clone(),
         is_persistent,
-        user_token.is_some()
+        user_token.is_some(),
+        owner_identity,
     ));
     let svc = TerminalService {
         sp: GenericService::new(service_id.clone(), false),
@@ -897,10 +919,16 @@ pub struct PersistentTerminalService {
     pub is_persistent: bool,
     needs_session_sync: bool,
     is_specified_user: bool,
+    owner_identity: String,
 }
 
 impl PersistentTerminalService {
-    pub fn new(service_id: String, is_persistent: bool, is_specified_user: bool) -> Self {
+    pub fn new(
+        service_id: String,
+        is_persistent: bool,
+        is_specified_user: bool,
+        owner_identity: String,
+    ) -> Self {
         Self {
             service_id,
             sessions: HashMap::new(),
@@ -909,6 +937,7 @@ impl PersistentTerminalService {
             is_persistent,
             needs_session_sync: false,
             is_specified_user,
+            owner_identity,
         }
     }
 
