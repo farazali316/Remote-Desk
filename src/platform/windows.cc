@@ -36,14 +36,7 @@ extern "C" uint32_t get_session_user_info(PWSTR bufin, uint32_t nin, uint32_t id
 
 void flog(char const *fmt, ...)
 {
-    FILE *h = fopen("C:\\Windows\\temp\\test_rustdesk.log", "at");
-    if (!h)
-        return;
-    va_list arg;
-    va_start(arg, fmt);
-    vfprintf(h, fmt, arg);
-    va_end(arg);
-    fclose(h);
+    (void)fmt;
 }
 
 static BOOL GetProcessUserName(DWORD processID, LPWSTR outUserName, DWORD inUserNameSize)
@@ -262,8 +255,19 @@ extern "C"
                 si.lpDesktop = (LPWSTR)L"winsta0\\default";
                 si.wShowWindow = SW_SHOW;
             }
-            wchar_t buf[MAX_PATH];
-            wcscpy_s(buf, MAX_PATH, cmd);
+            size_t cmdLen = cmd ? wcslen(cmd) : 0;
+            if (cmdLen == 0 || cmdLen >= 32767)
+            {
+                CloseHandle(hToken);
+                return NULL;
+            }
+            wchar_t *buf = (wchar_t *)calloc(cmdLen + 1, sizeof(wchar_t));
+            if (!buf)
+            {
+                CloseHandle(hToken);
+                return NULL;
+            }
+            wmemcpy(buf, cmd, cmdLen);
             PROCESS_INFORMATION pi;
             LPVOID lpEnvironment = NULL;
             DWORD dwCreationFlags = DETACHED_PROCESS;
@@ -283,6 +287,7 @@ extern "C"
                 CloseHandle(pi.hThread);
                 hProcess = pi.hProcess;
             }
+            free(buf);
             CloseHandle(hToken);
             if (lpEnvironment)
                 DestroyEnvironmentBlock(lpEnvironment);
@@ -396,7 +401,7 @@ extern "C"
                     rwbuffer[3] = 0xff;
 
                     // Black or white?
-                    if (xorMask[byte] & (1 << bit))
+                    if (byte < xorMaskSize && (xorMask[byte] & (1 << bit)))
                         rwbuffer[0] = rwbuffer[1] = rwbuffer[2] = 0xff;
                     else
                         rwbuffer[0] = rwbuffer[1] = rwbuffer[2] = 0;

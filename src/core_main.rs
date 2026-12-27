@@ -797,7 +797,9 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
             }
             "--password" => {
                 if let Some(password) = args.next() {
-                    param_array.push(format!("password={password}"));
+                    let encoded: String =
+                        url::form_urlencoded::byte_serialize(password.as_bytes()).collect();
+                    param_array.push(format!("password={encoded}"));
                 }
             }
             "--relay" => {
@@ -809,7 +811,9 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
             // inner
             "--switch_uuid" => {
                 if let Some(switch_uuid) = args.next() {
-                    param_array.push(format!("switch_uuid={switch_uuid}"));
+                    let encoded: String =
+                        url::form_urlencoded::byte_serialize(switch_uuid.as_bytes()).collect();
+                    param_array.push(format!("switch_uuid={encoded}"));
                 }
             }
             _ => {}
@@ -823,6 +827,7 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
             if id.ends_with(&ext) {
                 id = id.replace(&ext, "");
             }
+            let id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
             let params = param_array.join("&");
             let params_flag = if params.is_empty() { "" } else { "?" };
             uni_links = format!(

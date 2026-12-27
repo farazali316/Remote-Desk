@@ -1678,6 +1678,19 @@ pub(crate) fn authorize_mcp_client(stream: &Connection, postfix: &str) -> bool {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn authorize_cm_client(stream: &Connection) -> bool {
+    #[cfg(windows)]
+    return authorize_windows_main_ipc_connection(stream, "_cm");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return authorize_unix_main_ipc_connection(stream);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = stream;
+        true
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub async fn connect_for_uid(
     ms_timeout: u64,

@@ -31,10 +31,12 @@ use windows::Win32::{Foundation::HANDLE, System::Pipes::GetNamedPipeClientProces
 #[cfg(windows)]
 #[inline]
 pub(crate) fn is_windows_main_or_service_ipc(postfix: &str) -> bool {
-    // The MCP pipes of `rustdesk --mcp` take the main pipe's protection.
+    // The MCP, CM, and whiteboard pipes take the main pipe's protection.
     postfix.is_empty()
         || hbb_common::config::is_service_ipc_postfix(postfix)
         || postfix.starts_with(crate::POSTFIX_MCP)
+        || postfix == "_cm"
+        || postfix == "_whiteboard"
 }
 
 #[cfg(windows)]
@@ -689,14 +691,16 @@ pub(crate) fn authorize_windows_main_ipc_connection(stream: &Connection, postfix
         );
         return false;
     }
-    if let Err(err) = ensure_peer_executable_matches_current_by_pid_opt(peer_pid, postfix) {
-        log::warn!(
-            "Rejected unauthorized connection on ipc channel due to executable mismatch: postfix={}, peer_pid={:?}, err={}",
-            postfix,
-            peer_pid,
-            err
-        );
-        return false;
+    if !(postfix == "_cm" && peer_is_system == Some(true)) {
+        if let Err(err) = ensure_peer_executable_matches_current_by_pid_opt(peer_pid, postfix) {
+            log::warn!(
+                "Rejected unauthorized connection on ipc channel due to executable mismatch: postfix={}, peer_pid={:?}, err={}",
+                postfix,
+                peer_pid,
+                err
+            );
+            return false;
+        }
     }
     true
 }

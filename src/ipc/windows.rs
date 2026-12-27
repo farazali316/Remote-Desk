@@ -96,7 +96,7 @@ pub(super) async fn connect(path: &str, postfix: &str) -> ResultType<ConnectionC
         }
     };
     // The UI can own the main pipe while an installed service is unavailable.
-    if let Err(error) = ensure_server(&client, config::is_service_ipc_postfix(postfix)) {
+    if let Err(error) = ensure_server(&client, postfix) {
         hbb_common::throttled_log!(
             AUTH_LOG_INTERVAL,
             warn,
@@ -109,7 +109,9 @@ pub(super) async fn connect(path: &str, postfix: &str) -> ResultType<ConnectionC
     Ok(client)
 }
 
-fn ensure_server(client: &ConnectionClient, require_system: bool) -> ResultType<()> {
+fn ensure_server(client: &ConnectionClient, postfix: &str) -> ResultType<()> {
+    let require_system = config::is_service_ipc_postfix(postfix);
+    let is_cm = postfix == "_cm";
     let pipe = HANDLE(client.as_raw_handle());
     let mut pid = 0;
     unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) }
@@ -117,7 +119,7 @@ fn ensure_server(client: &ConnectionClient, require_system: bool) -> ResultType<
     if pid == 0 {
         bail!("IPC server process is unavailable");
     }
-    if ensure_pipe_security(pipe, require_system)? {
+    if ensure_pipe_security(pipe, require_system, is_cm)? {
         return Ok(());
     }
     let mut session = 0;
@@ -127,13 +129,13 @@ fn ensure_server(client: &ConnectionClient, require_system: bool) -> ResultType<
         bail!("IPC server belongs to a different session");
     }
     super::ipc_auth::ensure_peer_executable_matches_current_by_pid_opt(Some(pid), "")?;
-    if platform::is_elevated(None)? && !platform::is_elevated(Some(pid))? {
+    if !is_cm && platform::is_elevated(None)? && !platform::is_elevated(Some(pid))? {
         bail!("IPC server is less privileged than the client");
     }
     Ok(())
 }
 
-fn ensure_pipe_security(pipe: HANDLE, require_system: bool) -> ResultType<bool> {
+fn ensure_pipe_security(pipe: HANDLE, require_system: bool, is_cm: bool) -> ResultType<bool> {
     let mut owner = PSID::default();
     let mut dacl = std::ptr::null_mut();
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
@@ -157,7 +159,11 @@ fn ensure_pipe_security(pipe: HANDLE, require_system: bool) -> ResultType<bool> 
     }
     let owner_string = sid_string(owner)?;
     let system = owner_string == SYSTEM_SID;
-    if !system && (require_system || owner_string != platform::current_process_user_sid_string()?) {
+    let current_sid = platform::current_process_user_sid_string()?;
+    let allow_system_to_user_cm = is_cm && current_sid == SYSTEM_SID;
+    if !system
+        && (require_system || (!allow_system_to_user_cm && owner_string != current_sid))
+    {
         bail!("IPC server is not owned by the expected identity");
     }
     // SYSTEM ownership alone is insufficient: a legacy DACL allows rogue extra instances.

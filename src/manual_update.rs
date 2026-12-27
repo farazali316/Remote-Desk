@@ -25,7 +25,7 @@ fn parse_macos_update_args(args: &[String]) -> ResultType<MacosUpdateArguments<'
     match args {
         [command] if command == "--update" => Ok(MacosUpdateArguments::CurrentApp),
         [command, dmg_path] if command == "--update" && dmg_path.ends_with(".dmg") => {
-            Ok(MacosUpdateArguments::LegacyDmg(dmg_path))
+            bail!("Refusing unverified DMG update; provide --metadata and --signature")
         }
         [command, dmg_path, metadata_flag, metadata_path, signature_flag, signature_path]
             if command == "--update"
@@ -161,10 +161,7 @@ mod tests {
             MacosUpdateArguments::CurrentApp,
             parse_macos_update_args(&args(&["--update"])).unwrap()
         );
-        assert_eq!(
-            MacosUpdateArguments::LegacyDmg("update.dmg"),
-            parse_macos_update_args(&args(&["--update", "update.dmg"])).unwrap()
-        );
+        assert!(parse_macos_update_args(&args(&["--update", "update.dmg"])).is_err());
         assert_eq!(
             MacosUpdateArguments::VerifiedDmg {
                 dmg_path: "update.dmg",

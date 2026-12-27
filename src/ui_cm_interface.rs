@@ -638,13 +638,12 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                 }
                                 #[cfg(target_os = "windows")]
                                 Data::ClipboardFile(_clip) => {
-                                    let is_stopping_allowed = _clip.is_beginning_message();
                                     let is_clipboard_enabled = ContextSend::is_enabled();
                                     let file_transfer_enabled = self.file_transfer_enabled;
-                                    let stop = !is_stopping_allowed && !(is_clipboard_enabled && file_transfer_enabled);
+                                    let stop = !(is_clipboard_enabled && file_transfer_enabled);
                                     log::debug!(
-                                        "Process clipboard message from client peer, stop: {}, is_stopping_allowed: {}, is_clipboard_enabled: {}, file_transfer_enabled: {}",
-                                        stop, is_stopping_allowed, is_clipboard_enabled, file_transfer_enabled);
+                                        "Process clipboard message from client peer, stop: {}, is_clipboard_enabled: {}, file_transfer_enabled: {}",
+                                        stop, is_clipboard_enabled, file_transfer_enabled);
                                     if stop {
                                         ContextSend::set_is_stopped();
                                     } else {
@@ -877,11 +876,13 @@ pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
             while let Some(result) = incoming.next().await {
                 match result {
                     Ok(stream) => {
+                        let conn = Connection::new(stream);
+                        if !ipc::authorize_cm_client(&conn) {
+                            log::warn!("Rejected unauthorized _cm IPC client");
+                            continue;
+                        }
                         log::debug!("Got new connection");
-                        tokio::spawn(IpcTaskRunner::<T>::ipc_task(
-                            Connection::new(stream),
-                            cm.clone(),
-                        ));
+                        tokio::spawn(IpcTaskRunner::<T>::ipc_task(conn, cm.clone()));
                     }
                     Err(err) => {
                         log::error!("Couldn't get cm client: {:?}", err);

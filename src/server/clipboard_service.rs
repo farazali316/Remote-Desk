@@ -306,7 +306,14 @@ impl Handler {
                                     Ok(Ok(mut data)) => {
                                         for c in &mut contents {
                                             if c.next_raw {
-                                                // No need to check the length because sum(content_len) == data.len().
+                                                if c.content_len > data.len() {
+                                                    self.stream = None;
+                                                    bail!(
+                                                        "invalid raw clipboard payload length: {} > {}",
+                                                        c.content_len,
+                                                        data.len()
+                                                    );
+                                                }
                                                 c.content = data.split_to(c.content_len).into();
                                             }
                                         }

@@ -272,8 +272,8 @@ mod utils {
         unsafe {
             let wptr = counter;
             let rptr = counter.add(size_of::<i32>());
-            let iw = ptr_to_i32(counter);
-            let ir = ptr_to_i32(counter);
+            let iw = ptr_to_i32(wptr);
+            let ir = ptr_to_i32(rptr);
             let iw_plus1 = if iw == i32::MAX { 0 } else { iw + 1 };
             let v = i32_to_vec(iw_plus1);
             std::ptr::copy_nonoverlapping(v.as_ptr(), wptr, size_of::<i32>());
@@ -939,16 +939,12 @@ pub mod client {
                 }
                 StartPara::Logon(username, password) => {
                     let exe = std::env::current_exe()?.to_string_lossy().to_string();
-                    {
-                        if let Some(dir) = Path::new(&exe).parent() {
-                            if let Err(err) = set_path_permission(
-                                Path::new(dir),
-                                FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0,
-                            ) {
-                                clear_runtime_shmem_state();
-                                bail!("Failed to set permission of {:?}: {}", dir, err);
-                            }
-                        }
+                    if let Err(err) = set_path_permission(
+                        Path::new(&exe),
+                        FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0,
+                    ) {
+                        clear_runtime_shmem_state();
+                        bail!("Failed to set permission of {:?}: {}", exe, err);
                     }
                     if let Err(e) = crate::platform::windows::create_process_with_logon(
                         username.as_str(),
@@ -983,6 +979,7 @@ pub mod client {
     pub struct CapturerPortable {
         width: usize,
         height: usize,
+        frame_buf: Vec<u8>,
     }
 
     impl CapturerPortable {
@@ -1016,7 +1013,11 @@ pub mod client {
                     height = display.height();
                 }
             }
-            CapturerPortable { width, height }
+            CapturerPortable {
+                width,
+                height,
+                frame_buf: Vec::new(),
+            }
         }
     }
 
@@ -1072,8 +1073,10 @@ pub mod client {
                     }
                     let frame_ptr = base.add(ADDR_CAPTURE_FRAME);
                     let data = slice::from_raw_parts(frame_ptr, frame_len);
+                    self.frame_buf.clear();
+                    self.frame_buf.extend_from_slice(data);
                     Ok(Frame::PixelBuffer(PixelBuffer::with_BGRA(
-                        data,
+                        &self.frame_buf,
                         self.width,
                         self.height,
                     )))

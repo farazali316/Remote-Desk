@@ -20,7 +20,7 @@ use crate::message_proto::*;
 use hbb_common::{
     anyhow::anyhow,
     bail,
-    compress::{compress, decompress},
+    compress::{compress, decompress_with_limit},
     config::Config,
     get_version_number, ResultType, Stream,
 };
@@ -545,6 +545,40 @@ pub fn validate_file_name_no_traversal(name: &str) -> ResultType<()> {
         if name.starts_with('/') || name.starts_with('\\') {
             bail!("absolute path detected in file name");
         }
+        for seg in name.split(|c: char| c == '/' || c == '\\').filter(|s| !s.is_empty()) {
+            if seg.contains(':') || seg.ends_with('.') || seg.ends_with(' ') {
+                bail!("invalid Windows file name segment");
+            }
+            let stem = seg.split('.').next().unwrap_or(seg);
+            let upper = stem.to_ascii_uppercase();
+            if matches!(
+                upper.as_str(),
+                "CON"
+                    | "PRN"
+                    | "AUX"
+                    | "NUL"
+                    | "COM1"
+                    | "COM2"
+                    | "COM3"
+                    | "COM4"
+                    | "COM5"
+                    | "COM6"
+                    | "COM7"
+                    | "COM8"
+                    | "COM9"
+                    | "LPT1"
+                    | "LPT2"
+                    | "LPT3"
+                    | "LPT4"
+                    | "LPT5"
+                    | "LPT6"
+                    | "LPT7"
+                    | "LPT8"
+                    | "LPT9"
+            ) {
+                bail!("reserved Windows device name is not allowed");
+            }
+        }
     }
     #[cfg(not(windows))]
     if name.starts_with('/') {
@@ -936,6 +970,11 @@ impl TransferJob {
                         (p.to_string_lossy().to_string(), None)
                     } else {
                         let path = join_validated_path(p, &entry.name)?;
+                        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+                            if meta.file_type().is_symlink() {
+                                bail!("symlink target path is not allowed");
+                            }
+                        }
                         // NOTE: We intentionally keep path-based validation + regular file open here.
                         // This still has a known TOCTOU window for symlink races, but avoids a large
                         // cross-platform rewrite for now.
@@ -950,13 +989,35 @@ impl TransferJob {
                         )
                     };
                     if let Some(dp) = digest_path.as_ref() {
-                        if Path::new(dp).exists() {
+                        if let Ok(meta) = std::fs::symlink_metadata(dp) {
+                            if meta.file_type().is_symlink() {
+                                bail!("refusing to use symlink digest file");
+                            }
                             std::fs::remove_file(dp)?;
                         }
                     }
-                    self.data_stream = Some(DataStream::FileStream(File::create(&path).await?));
+                    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+                        if meta.file_type().is_symlink() {
+                            bail!("refusing to write through symlink download file");
+                        }
+                    }
+                    let mut open_opts = hbb_common::tokio::fs::OpenOptions::new();
+                    open_opts.write(true).create(true).truncate(true);
+                    #[cfg(unix)]
+                    open_opts.custom_flags(hbb_common::libc::O_NOFOLLOW);
+                    self.data_stream = Some(DataStream::FileStream(open_opts.open(&path).await?));
                     if let Some(dp) = digest_path.as_ref() {
-                        std::fs::write(dp, json!(self.digest).to_string()).ok();
+                        let mut digest_opts = std::fs::OpenOptions::new();
+                        digest_opts.write(true).create_new(true);
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::OpenOptionsExt;
+                            digest_opts.custom_flags(hbb_common::libc::O_NOFOLLOW);
+                        }
+                        if let Ok(mut f) = digest_opts.open(dp) {
+                            use std::io::Write;
+                            let _ = f.write_all(json!(self.digest).to_string().as_bytes());
+                        }
                     }
                 }
             }
@@ -967,7 +1028,8 @@ impl TransferJob {
             }
         }
         if block.compressed {
-            let tmp = decompress(&block.data);
+            const MAX_FILE_BLOCK_DECOMPRESSED: usize = 16 * 1024 * 1024;
+            let tmp = decompress_with_limit(&block.data, MAX_FILE_BLOCK_DECOMPRESSED)?;
             self.data_stream
                 .as_mut()
                 .ok_or(anyhow!("data stream is None"))?
@@ -1699,11 +1761,15 @@ pub fn rename_file(path: &str, new_name: &str) -> ResultType<()> {
         bail!("new file name cannot be empty");
     }
     validate_file_name_no_traversal(new_name)?;
+    if new_name.contains('/') || new_name.contains('\\') {
+        bail!("new file name must not contain path separators");
+    }
     let path = std::path::Path::new(&path);
     if path.exists() {
         let dir = path
             .parent()
             .ok_or(anyhow!("Parent directoy of {path:?} not exists"))?;
+        validate_no_symlink_components(&dir.to_path_buf(), new_name)?;
         let new_path = dir.join(&new_name);
         std::fs::rename(&path, &new_path)?;
         Ok(())

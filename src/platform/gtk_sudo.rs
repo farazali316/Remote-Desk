@@ -227,7 +227,7 @@ fn cmd_parent(child: Pid, master: OwnedFd) -> ResultType<()> {
         let errno = std::io::Error::last_os_error();
         bail!("fcntl error: {errno:?}");
     }
-    let mut file = unsafe { File::from_raw_fd(raw_fd) };
+    let mut file = File::from(master);
     let mut stdout = std::io::stdout();
     let stdin = std::io::stdin();
     let stdin_fd = stdin.as_raw_fd();
@@ -333,7 +333,7 @@ fn ui_parent(
         tx_to_ui.send(Message::ErrorDialog(format!("fcntl error: {errno:?}")))?;
         bail!("fcntl error: {errno:?}");
     }
-    let mut file = unsafe { File::from_raw_fd(raw_fd) };
+    let mut file = File::from(master);
 
     let mut first = initial_password.is_none();
     let mut su_password_sent = false;
@@ -478,13 +478,7 @@ fn child(su_user: Option<String>, args: Vec<String>) -> ResultType<()> {
 
     let command = args
         .iter()
-        .map(|s| {
-            if su_user.is_some() {
-                s.to_string()
-            } else {
-                quote_shell_arg(s, true)
-            }
-        })
+        .map(|s| quote_shell_arg(s, true))
         .collect::<Vec<String>>()
         .join(" ");
     let mut command = if bsd {
@@ -507,12 +501,21 @@ fn child(su_user: Option<String>, args: Vec<String>) -> ResultType<()> {
         command.to_string()
     };
     if su_user.is_some() {
-        command = format!("'{}'", quote_shell_arg(&command, false));
+        command = quote_shell_arg(&command, true);
     }
     params.push(command);
     std::env::set_var("LC_ALL", "C");
 
     if let Some(user) = &su_user {
+        let valid_user = !user.is_empty()
+            && !user.starts_with('-')
+            && user
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+        if !valid_user {
+            eprintln!("sudo: Rejected invalid su username");
+            std::process::exit(EXIT_CODE);
+        }
         let su_subcommand = params
             .iter()
             .map(|p| p.to_string())
@@ -521,9 +524,10 @@ fn child(su_user: Option<String>, args: Vec<String>) -> ResultType<()> {
         params = vec![
             "su".to_string(),
             "-".to_string(),
-            user.to_string(),
             "-c".to_string(),
             su_subcommand,
+            "--".to_string(),
+            user.to_string(),
         ];
     }
 
@@ -533,9 +537,18 @@ fn child(su_user: Option<String>, args: Vec<String>) -> ResultType<()> {
     for param in &params {
         cparams.push(CString::new(param.as_str())?);
     }
-    let su_or_sudo = if su_user.is_some() { "su" } else { "sudo" };
-    let res = execvp(CString::new(su_or_sudo)?.as_c_str(), &cparams);
-    eprintln!("sudo: execvp error: {:?}", res);
+    let candidates: &[&str] = if su_user.is_some() {
+        &["/bin/su", "/usr/bin/su"]
+    } else {
+        &["/usr/bin/sudo", "/bin/sudo"]
+    };
+    let bin_path = candidates
+        .iter()
+        .copied()
+        .find(|p| std::path::Path::new(p).exists())
+        .unwrap_or(candidates[0]);
+    let res = nix::unistd::execv(CString::new(bin_path)?.as_c_str(), &cparams);
+    eprintln!("sudo: execv error ({bin_path}): {:?}", res);
     std::process::exit(EXIT_CODE);
 }
 
