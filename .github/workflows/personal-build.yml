@@ -20,6 +20,7 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/flutter-build.yml
+    secrets: inherit
     with:
       upload-artifact: ${{ inputs.upload_release }}
       upload-tag: ${{ inputs.release_tag }}
