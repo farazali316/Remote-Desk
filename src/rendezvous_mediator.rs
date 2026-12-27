@@ -652,7 +652,11 @@ impl RendezvousMediator {
         log::info!("start tcp: {}", hbb_common::websocket::check_ws(&host));
         let mut conn = connect_tcp(host.clone(), CONNECT_TIMEOUT).await?;
         let key = crate::get_key(true).await;
-        crate::secure_tcp(&mut conn, &key).await?;
+        if !key.is_empty() {
+            crate::secure_tcp_required(&mut conn, &key).await?;
+        } else {
+            crate::secure_tcp(&mut conn, &key).await?;
+        }
         let mut rz = Self {
             addr: conn.local_addr().into_target_addr()?,
             host: host.clone(),
@@ -735,13 +739,14 @@ impl RendezvousMediator {
             rr.control_permissions.into_option(),
             rr.controlled_context.into_option(),
         );
+        let secure = rr.secure || !crate::get_key(true).await.is_empty();
 
         self.create_relay(
             rr.socket_addr.into(),
             rr.relay_server,
             rr.uuid,
             server,
-            rr.secure,
+            secure,
             false,
             Default::default(),
             String::new(),
@@ -1475,7 +1480,10 @@ async fn direct_server(server: ServerPtr) {
                             hbb_common::Stream::from(stream, local_addr),
                             addr,
                             false,
-                            ConnectionMeta::default(), // Direct connections don't have server-side user context.
+                            ConnectionMeta {
+                                is_direct_server: true,
+                                ..Default::default()
+                            },
                         )
                         .await
                     );

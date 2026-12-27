@@ -732,10 +732,40 @@ pub fn load_path<T: serde::Serialize + serde::de::DeserializeOwned + Default + s
 }
 
 #[inline]
+fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).ok();
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600)).ok();
+    }
+    Ok(file)
+}
+
 pub fn store_path<T: serde::Serialize>(path: PathBuf, cfg: T) -> crate::ResultType<()> {
     #[cfg(not(windows))]
     {
         use std::os::unix::fs::PermissionsExt;
+        if let Some(parent) = path.parent() {
+            if fs::create_dir_all(parent).is_ok() {
+                fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).ok();
+            }
+        }
         Ok(confy::store_path_perms(
             path,
             cfg,
@@ -2703,7 +2733,7 @@ impl Ab {
     }
 
     pub fn store(json: String) {
-        if let Ok(mut file) = std::fs::File::create(Self::path()) {
+        if let Ok(mut file) = create_private_file(&Self::path()) {
             let data = compress(json.as_bytes());
             let max_len = 64 * 1024 * 1024;
             if data.len() > max_len {
@@ -2833,7 +2863,7 @@ impl Group {
     }
 
     pub fn store(json: String) {
-        if let Ok(mut file) = std::fs::File::create(Self::path()) {
+        if let Ok(mut file) = create_private_file(&Self::path()) {
             let data = compress(json.as_bytes());
             let max_len = 64 * 1024 * 1024;
             if data.len() > max_len {
@@ -2972,7 +3002,12 @@ pub fn is_disable_installation() -> bool {
 // flutter: flutter/lib/common.dart -> option2bool()
 // sciter: Does not have the function, but it should be kept the same.
 pub fn option2bool(option: &str, value: &str) -> bool {
-    if option.starts_with("enable-") {
+    if option == "enable-lan-discovery"
+        || option == "enable-check-update"
+        || option == "enable-tunnel"
+    {
+        value == "Y"
+    } else if option.starts_with("enable-") {
         value != "N"
     } else if option.starts_with("allow-")
         || option == "stop-service"

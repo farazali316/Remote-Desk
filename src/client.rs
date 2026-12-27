@@ -1691,11 +1691,9 @@ impl Client {
         let sign_pk = match sign_pk {
             Some(v) => v,
             None => {
-                // No trusted peer identity (key-less deployment, or a blob that does not verify
-                // under our root), so no fingerprint binding is possible. Fall through like TCP's
-                // non-secure path with is_secured() false: bailing would only move the session to
-                // a relay that fails the same check and then runs in plaintext.
-                // send an empty message out in case server is setting up secure and waiting for first message
+                if rs_pk.is_some() {
+                    bail!("Handshake failed: missing or invalid signed peer identity");
+                }
                 conn.send(&Message::new()).await?;
                 return Ok(option_pk);
             }

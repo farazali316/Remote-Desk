@@ -91,6 +91,7 @@ pub struct ConnectionMeta {
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
     pub is_kcp: bool,
+    pub is_direct_server: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -333,13 +334,12 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()>
                                 },
                             )?;
                         } else if pk.asymmetric_value.is_empty() {
-                            Config::set_key_confirmed(false);
-                            log::info!("Force to update pk");
+                            bail!("Handshake failed: empty peer public key");
                         } else {
                             bail!("Handshake failed: invalid public sign key length from peer");
                         }
                     } else {
-                        log::error!("Handshake failed: invalid message type");
+                        bail!("Handshake failed: invalid message type");
                     }
                 } else {
                     bail!("Handshake failed: invalid message format");
@@ -348,6 +348,9 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()>
             None => {
                 bail!("Failed to receive public key");
             }
+        }
+        if !stream.is_secured() && !stream.is_webrtc() {
+            bail!("Handshake failed: stream not encrypted");
         }
     }
 

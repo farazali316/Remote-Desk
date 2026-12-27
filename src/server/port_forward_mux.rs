@@ -35,6 +35,7 @@ pub struct PortForwardMux {
     channels: HashMap<i32, Entry>,
     tx: Sender,
     login_target: String,
+    pinned_addr: Arc<Mutex<Option<std::net::SocketAddr>>>,
     /// Raised once, by `close_all`, for the channels its `clear` cannot reach:
     /// one parked on its target socket is not on the inbound queue.
     teardown: watch::Sender<bool>,
@@ -46,6 +47,7 @@ impl PortForwardMux {
             channels: HashMap::new(),
             tx,
             login_target,
+            pinned_addr: Arc::new(Mutex::new(None)),
             teardown: watch::channel(false).0,
         }
     }
@@ -149,6 +151,7 @@ impl PortForwardMux {
         tokio::spawn(run_controlled_channel(
             id,
             addr,
+            self.pinned_addr.clone(),
             is_rdp,
             credit,
             window,
@@ -179,12 +182,26 @@ impl PortForwardMux {
     }
 }
 
+fn is_link_local_metadata(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                v4.is_link_local()
+            } else {
+                (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        }
+    }
+}
+
 /// Owns the whole channel lifecycle: connect under a `select!` in which a
 /// queued command always wins over the connect, buffer what arrives
 /// meanwhile, then relay.
 async fn run_controlled_channel(
     id: i32,
     addr: String,
+    pinned_addr: Arc<Mutex<Option<std::net::SocketAddr>>>,
     is_rdp: bool,
     credit: Arc<SendCredit>,
     window: Arc<Mutex<RecvWindow>>,
@@ -194,7 +211,43 @@ async fn run_controlled_channel(
 ) {
     let mut pending: Vec<Bytes> = Vec::new();
     let mut pending_len = 0usize;
-    let connect = timeout(CONNECT_TIMEOUT_MS, TcpStream::connect(&addr));
+    let target_sock = {
+        let existing = *pinned_addr.lock().unwrap();
+        if let Some(sa) = existing {
+            Ok(sa)
+        } else {
+            match timeout(CONNECT_TIMEOUT_MS, tokio::net::lookup_host(&addr)).await {
+                Ok(Ok(mut addrs)) => match addrs.next() {
+                    Some(sa) => {
+                        let mut lock = pinned_addr.lock().unwrap();
+                        let pinned = *lock.get_or_insert(sa);
+                        Ok(pinned)
+                    }
+                    None => Err("no address resolved".to_owned()),
+                },
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+    };
+    let target_sock = match target_sock {
+        Ok(sa) if !is_link_local_metadata(sa.ip()) => sa,
+        Ok(sa) => {
+            log::warn!("port forward channel {} blocked link-local target {}", id, sa);
+            sink.send_ordered(opened_msg(id, false, "Port forward target not authorized", 0))
+                .await
+                .ok();
+            return;
+        }
+        Err(err) => {
+            log::debug!("port forward channel {} resolve {} failed: {}", id, addr, err);
+            sink.send_ordered(opened_msg(id, false, &unreachable_message(&addr, is_rdp), 0))
+                .await
+                .ok();
+            return;
+        }
+    };
+    let connect = timeout(CONNECT_TIMEOUT_MS, TcpStream::connect(target_sock));
     tokio::pin!(connect);
     let socket = loop {
         tokio::select! {

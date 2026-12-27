@@ -13,17 +13,53 @@ use totp_rs::{Algorithm, Secret, TOTP};
 
 lazy_static::lazy_static! {
     static ref CURRENT_2FA: Mutex<Option<(TOTPInfo, TOTP)>> = Mutex::new(None);
+    static ref LAST_TOTP_STEP: Mutex<u64> = Mutex::new(0);
 }
 
 const ISSUER: &str = "RustDesk";
 const TAG_LOGIN: &str = "Connection";
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct TOTPInfo {
     pub name: String,
     pub secret: Vec<u8>,
     pub digits: usize,
     pub created_at: i64,
+}
+
+impl fmt::Debug for TOTPInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TOTPInfo")
+            .field("name", &self.name)
+            .field("secret", &"[redacted]")
+            .field("digits", &self.digits)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+/// Checks a TOTP code and prevents replay of the same or earlier 30-second timestep.
+pub fn check_totp_no_replay(totp: &TOTP, code: &str) -> bool {
+    let now = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => d.as_secs(),
+        Err(_) => return false,
+    };
+    let current_step = now / totp.step;
+    let mut last_step = LAST_TOTP_STEP.lock().unwrap();
+    for delta in [-1i64, 0, 1] {
+        let Some(candidate_step) = current_step.checked_add_signed(delta) else {
+            continue;
+        };
+        if candidate_step <= *last_step {
+            continue;
+        }
+        let candidate_time = candidate_step.saturating_mul(totp.step);
+        if totp.generate(candidate_time) == code {
+            *last_step = candidate_step;
+            return true;
+        }
+    }
+    false
 }
 
 impl TOTPInfo {
@@ -54,6 +90,9 @@ impl TOTPInfo {
 
     pub fn into_string(&self) -> ResultType<String> {
         let secret = encrypt_vec_or_original(self.secret.as_slice(), "00", 1024);
+        if !secret.starts_with(b"00") || secret == self.secret {
+            bail!("Failed to encrypt 2FA secret");
+        }
         let totp_info = TOTPInfo {
             secret,
             ..self.clone()
@@ -133,6 +172,9 @@ impl fmt::Debug for TelegramBot {
 impl TelegramBot {
     fn into_string(&self) -> ResultType<String> {
         let token = encrypt_vec_or_original(self.token_str.as_bytes(), "00", 1024);
+        if !token.starts_with(b"00") || token == self.token_str.as_bytes() {
+            bail!("Failed to encrypt Telegram bot token");
+        }
         let bot = TelegramBot {
             token,
             ..self.clone()

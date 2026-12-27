@@ -419,6 +419,7 @@ pub struct Connection<'a> {
         hbb_common::tokio::sync::oneshot::Receiver<ResultType<Option<u32>>>,
     )>,
     control_permissions: Option<ControlPermissions>,
+    is_direct_server: bool,
     last_test_delay: Option<Instant>,
     network_delay: u32,
     lock_after_session_end: bool,
@@ -591,6 +592,7 @@ impl Connection<'_> {
             control_permissions,
             controlled_context,
             is_kcp,
+            is_direct_server,
         } = meta;
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
@@ -659,6 +661,7 @@ impl Connection<'_> {
             #[cfg(windows)]
             privacy_preparation: None,
             control_permissions,
+            is_direct_server,
             last_test_delay: None,
             network_delay: 0,
             lock_after_session_end: false,
@@ -892,10 +895,20 @@ impl Connection<'_> {
                             } else if &name == "clipboard" {
                                 conn.clipboard = enabled;
                                 conn.send_permission(Permission::Clipboard, enabled).await;
+                                #[cfg(feature = "unix-file-copy-paste")]
+                                if !enabled {
+                                    conn.try_empty_file_clipboard();
+                                }
                                 if let Some(s) = conn.server.upgrade().filter(|_| conn.authorized) {
                                     s.write().unwrap().subscribe(
                                         super::clipboard_service::NAME,
                                         conn.inner.clone(), conn.can_sub_clipboard_service());
+                                    #[cfg(feature = "unix-file-copy-paste")]
+                                    s.write().unwrap().subscribe(
+                                        super::clipboard_service::FILE_NAME,
+                                        conn.inner.clone(),
+                                        conn.can_sub_file_clipboard_service(),
+                                    );
                                 }
                             } else if &name == "audio" {
                                 conn.audio = enabled;
@@ -1563,11 +1576,7 @@ impl Connection<'_> {
 
         let whitelist = ip_white_black_list_entries(option("whitelist"));
         if !whitelist.is_empty()
-            && whitelist
-                .iter()
-                .filter(|x| x == &"0.0.0.0")
-                .next()
-                .is_none()
+            && !(addr.ip().is_ipv4() && whitelist.iter().any(|x| x == "0.0.0.0"))
             && whitelist
                 .iter()
                 .filter(|x| ip_rule_matches(x, addr.ip()))
@@ -2543,7 +2552,8 @@ impl Connection<'_> {
 
     #[cfg(feature = "unix-file-copy-paste")]
     fn can_sub_file_clipboard_service(&self) -> bool {
-        self.clipboard_enabled()
+        self.peer_keyboard_enabled()
+            && self.clipboard_enabled()
             && self.file_transfer_enabled()
             && crate::get_builtin_option(keys::OPTION_ONE_WAY_FILE_TRANSFER) != "Y"
     }
@@ -2888,6 +2898,12 @@ impl Connection<'_> {
 
     #[inline]
     pub fn is_permission_enabled_locally(enable_prefix_option: &str) -> bool {
+        if enable_prefix_option == keys::OPTION_ENABLE_TUNNEL {
+            return config::option2bool(
+                enable_prefix_option,
+                &Config::get_option(enable_prefix_option),
+            );
+        }
         #[cfg(feature = "flutter")]
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
@@ -2908,6 +2924,10 @@ impl Connection<'_> {
         enable_prefix_option: &str,
         control_permissions: &Option<ControlPermissions>,
     ) -> bool {
+        let local = Self::is_permission_enabled_locally(enable_prefix_option);
+        if !local {
+            return false;
+        }
         use hbb_common::rendezvous_proto::control_permissions::Permission;
         if let Some(control_permissions) = control_permissions {
             let permission = match enable_prefix_option {
@@ -2929,11 +2949,11 @@ impl Connection<'_> {
                 if let Some(enabled) =
                     crate::get_control_permission(control_permissions.permissions, permission)
                 {
-                    return enabled;
+                    return local && enabled;
                 }
             }
         }
-        Self::is_permission_enabled_locally(enable_prefix_option)
+        local
     }
 
     fn update_codec_on_login(&self) {
@@ -3186,8 +3206,7 @@ impl Connection<'_> {
                 },
             );
 
-            if !crate::common::is_direct_ip_access(&lr.username) && lr.username != Config::get_id()
-            {
+            if !self.is_direct_server && lr.username != Config::get_id() {
                 self.send_login_error_before_close(crate::client::LOGIN_MSG_OFFLINE)
                     .await;
                 return false;
@@ -3238,13 +3257,6 @@ impl Connection<'_> {
             if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
             {
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                if should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
-                    if let Some(keep_alive) = self.prepare_terminal_login_for_authorization().await
-                    {
-                        return keep_alive;
-                    }
-                }
                 self.try_start_cm(lr.my_id, lr.my_name, false);
                 if hbb_common::get_version_number(&lr.version)
                     >= hbb_common::get_version_number("1.2.0")
@@ -3259,13 +3271,6 @@ impl Connection<'_> {
                 }
                 self.try_start_cm(lr.my_id.clone(), lr.my_name.clone(), self.authorized);
             } else if lr.password.is_empty() {
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                if should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
-                    if let Some(keep_alive) = self.prepare_terminal_login_for_authorization().await
-                    {
-                        return keep_alive;
-                    }
-                }
                 self.try_start_cm(lr.my_id, lr.my_name, false);
             } else {
                 let (failure, res) = self.check_failure(0).await;
@@ -3300,28 +3305,26 @@ impl Connection<'_> {
                 return true;
             }
             if let Some(totp) = self.require_2fa.as_ref() {
-                if let Ok(res) = totp.check_current(&tfa.code) {
-                    if res {
-                        self.update_failure(failure, true, 1);
-                        self.require_2fa.take();
-                        self.set_conn_audit_two_factor(ConnAuditTwoFactor::Totp);
-                        if let Some(attempt) = self.trusted_device.as_mut() {
-                            attempt.enroll = tfa.trust_this_device;
-                        }
-                        raii::AuthedConnID::set_session_2fa(self.session_key());
-                        if !self.send_logon_response_and_keep_alive().await {
-                            return false;
-                        }
-                        self.try_start_cm(
-                            self.lr.my_id.to_owned(),
-                            self.lr.my_name.to_owned(),
-                            self.authorized,
-                        );
-                    } else {
-                        self.update_failure(failure, false, 1);
-                        self.send_login_error(crate::client::LOGIN_MSG_2FA_WRONG)
-                            .await;
+                if crate::auth_2fa::check_totp_no_replay(totp, &tfa.code) {
+                    self.update_failure(failure, true, 1);
+                    self.require_2fa.take();
+                    self.set_conn_audit_two_factor(ConnAuditTwoFactor::Totp);
+                    if let Some(attempt) = self.trusted_device.as_mut() {
+                        attempt.enroll = tfa.trust_this_device;
                     }
+                    raii::AuthedConnID::set_session_2fa(self.session_key());
+                    if !self.send_logon_response_and_keep_alive().await {
+                        return false;
+                    }
+                    self.try_start_cm(
+                        self.lr.my_id.to_owned(),
+                        self.lr.my_name.to_owned(),
+                        self.authorized,
+                    );
+                } else {
+                    self.update_failure(failure, false, 1);
+                    self.send_login_error(crate::client::LOGIN_MSG_2FA_WRONG)
+                        .await;
                 }
             }
         } else if let Some(message::Union::TestDelay(t)) = msg.union {
@@ -3658,12 +3661,17 @@ impl Connection<'_> {
                         // One-way file transfer: never serve this side's clipboard files to the peer.
                     } else if let Some(clip) = msg_2_clip(clip) {
                         #[cfg(target_os = "windows")]
+                        if self.clipboard_enabled()
+                            && self.file_transfer_enabled()
+                            && self.peer_keyboard_enabled()
                         {
                             self.send_to_cm(ipc::Data::ClipboardFile(clip));
                         }
                         #[cfg(feature = "unix-file-copy-paste")]
                         if crate::is_support_file_copy_paste(&self.lr.version)
+                            && self.clipboard_enabled()
                             && self.file_transfer_enabled()
+                            && self.peer_keyboard_enabled()
                         {
                             let mut out_msgs = vec![];
 
@@ -3720,7 +3728,7 @@ impl Connection<'_> {
                     }
                 }
                 Some(message::Union::FileAction(fa)) => {
-                    let mut handle_fa = self.file_transfer.is_some();
+                    let mut handle_fa = self.file && self.file_transfer.is_some();
                     if !handle_fa {
                         if let Some(file_action::Union::Send(s)) = fa.union.as_ref() {
                             if JobType::from_proto(s.file_type) == JobType::Printer {
@@ -4077,38 +4085,48 @@ impl Connection<'_> {
                         }
                     }
                 }
-                Some(message::Union::FileResponse(fr)) => match fr.union {
-                    Some(file_response::Union::Block(block)) => {
-                        self.send_fs(ipc::FS::WriteBlock {
-                            id: block.id,
-                            file_num: block.file_num,
-                            data: block.data,
-                            compressed: block.compressed,
-                        });
+                Some(message::Union::FileResponse(fr)) => {
+                    if !((self.file && self.file_transfer.is_some())
+                        || Self::permission(
+                            keys::OPTION_ENABLE_REMOTE_PRINTER,
+                            &self.control_permissions,
+                        ))
+                    {
+                        return true;
                     }
-                    Some(file_response::Union::Done(d)) => {
-                        self.send_fs(ipc::FS::WriteDone {
+                    match fr.union {
+                        Some(file_response::Union::Block(block)) => {
+                            self.send_fs(ipc::FS::WriteBlock {
+                                id: block.id,
+                                file_num: block.file_num,
+                                data: block.data,
+                                compressed: block.compressed,
+                            });
+                        }
+                        Some(file_response::Union::Done(d)) => {
+                            self.send_fs(ipc::FS::WriteDone {
+                                id: d.id,
+                                file_num: d.file_num,
+                            });
+                        }
+                        Some(file_response::Union::Digest(d)) => self.send_fs(ipc::FS::CheckDigest {
                             id: d.id,
                             file_num: d.file_num,
-                        });
+                            file_size: d.file_size,
+                            last_modified: d.last_modified,
+                            is_upload: true,
+                            is_resume: d.is_resume,
+                        }),
+                        Some(file_response::Union::Error(e)) => {
+                            self.send_fs(ipc::FS::WriteError {
+                                id: e.id,
+                                file_num: e.file_num,
+                                err: e.error,
+                            });
+                        }
+                        _ => {}
                     }
-                    Some(file_response::Union::Digest(d)) => self.send_fs(ipc::FS::CheckDigest {
-                        id: d.id,
-                        file_num: d.file_num,
-                        file_size: d.file_size,
-                        last_modified: d.last_modified,
-                        is_upload: true,
-                        is_resume: d.is_resume,
-                    }),
-                    Some(file_response::Union::Error(e)) => {
-                        self.send_fs(ipc::FS::WriteError {
-                            id: e.id,
-                            file_num: e.file_num,
-                            err: e.error,
-                        });
-                    }
-                    _ => {}
-                },
+                }
                 Some(message::Union::Misc(misc)) => match misc.union {
                     Some(misc::Union::SwitchDisplay(s)) => {
                         self.handle_switch_display(s).await;
@@ -4195,7 +4213,7 @@ impl Connection<'_> {
                         _ => {}
                     },
                     Some(misc::Union::AudioFormat(format)) => {
-                        if !self.disable_audio && self.voice_calling {
+                        if self.audio_enabled() && self.voice_calling {
                             // Drop the audio sender previously.
                             drop(std::mem::replace(&mut self.audio_sender, None));
                             self.audio_sender = Some(start_audio_thread());
@@ -4207,6 +4225,22 @@ impl Connection<'_> {
                     #[cfg(feature = "flutter")]
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::SwitchSidesRequest(s)) => {
+                        if !self.peer_keyboard_enabled()
+                            || !crate::common::is_valid_untrusted_peer_id(&self.lr.my_id)
+                        {
+                            log::warn!("Rejected SwitchSidesRequest: missing permission or invalid peer id");
+                            return true;
+                        }
+                        #[cfg(windows)]
+                        if crate::platform::is_installed() {
+                            log::warn!("Rejected SwitchSidesRequest in installed Windows service context");
+                            return true;
+                        }
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        if unsafe { hbb_common::libc::geteuid() } == 0 {
+                            log::warn!("Rejected SwitchSidesRequest in root server context");
+                            return true;
+                        }
                         if let Ok(uuid) = uuid::Uuid::from_slice(&s.uuid.to_vec()[..]) {
                             if crate::server::insert_pending_switch_sides_uuid(
                                 self.lr.my_id.clone(),
@@ -4296,7 +4330,7 @@ impl Connection<'_> {
                     _ => {}
                 },
                 Some(message::Union::AudioFrame(frame)) => {
-                    if !self.disable_audio && self.voice_calling {
+                    if self.audio_enabled() && self.voice_calling {
                         if let Some(sender) = &self.audio_sender {
                             allow_err!(sender.send(MediaData::AudioFrame(Box::new(frame))));
                         } else {
@@ -4688,19 +4722,38 @@ impl Connection<'_> {
             }
             return;
         }
+        const LOGIN_FAILURE_DECAY_MINUTES: i32 = 60;
+        const MAX_LOGIN_FAILURE_ENTRIES: usize = 4096;
+        let prune_map = |m: &mut HashMap<String, (i32, i32, i32)>| {
+            if m.len() >= MAX_LOGIN_FAILURE_ENTRIES {
+                m.retain(|_, v| time.saturating_sub(v.0) < LOGIN_FAILURE_DECAY_MINUTES);
+                if m.len() >= MAX_LOGIN_FAILURE_ENTRIES {
+                    m.clear();
+                }
+            }
+        };
+        let fresh = |cur: (i32, i32, i32)| {
+            if cur.0 != 0 && time.saturating_sub(cur.0) >= LOGIN_FAILURE_DECAY_MINUTES {
+                (0, 0, 0)
+            } else {
+                cur
+            }
+        };
         // Bump the prefixes, fetching existing values
         if let Some((p64, p56, p48)) = self.get_ipv6_prefixes() {
             let mut m = map_mutex.lock().unwrap();
+            prune_map(&mut m);
             for key in [p64, p56, p48] {
-                let cur = m.get(&key).copied().unwrap_or((0, 0, 0));
+                let cur = fresh(m.get(&key).copied().unwrap_or((0, 0, 0)));
                 m.insert(key, Self::bump_failure_entry(cur, time));
             }
-            let current_ip = m.get(&self.ip).copied().unwrap_or((0, 0, 0));
+            let current_ip = fresh(m.get(&self.ip).copied().unwrap_or((0, 0, 0)));
             m.insert(self.ip.clone(), Self::bump_failure_entry(current_ip, time));
         } else {
             // Re-read the full IP bucket in case another failed attempt updated it.
             let mut m = map_mutex.lock().unwrap();
-            let current_ip = m.get(&self.ip).copied().unwrap_or((0, 0, 0));
+            prune_map(&mut m);
+            let current_ip = fresh(m.get(&self.ip).copied().unwrap_or((0, 0, 0)));
             m.insert(self.ip.clone(), Self::bump_failure_entry(current_ip, time));
         }
     }
@@ -4713,12 +4766,16 @@ impl Connection<'_> {
         prefix_num: i8,
         thresh: i32,
     ) -> Option<(((i32, i32, i32), i32), bool)> {
-        let failure_prefix = LOGIN_FAILURES[i]
-            .lock()
-            .unwrap()
-            .get(prefix)
-            .copied()
-            .unwrap_or((0, 0, 0));
+        let failure_prefix = {
+            let mut m = LOGIN_FAILURES[i].lock().unwrap();
+            let entry = m.get(prefix).copied().unwrap_or((0, 0, 0));
+            if entry.0 != 0 && time.saturating_sub(entry.0) >= 60 {
+                m.remove(prefix);
+                (0, 0, 0)
+            } else {
+                entry
+            }
+        };
 
         if failure_prefix.2 > thresh {
             self.send_login_error(format!(
@@ -4799,12 +4856,16 @@ impl Connection<'_> {
         }
 
         // checks IPv6 and IPv4 direct addresses
-        let failure = LOGIN_FAILURES[i]
-            .lock()
-            .unwrap()
-            .get(&self.ip)
-            .copied()
-            .unwrap_or((0, 0, 0));
+        let failure = {
+            let mut m = LOGIN_FAILURES[i].lock().unwrap();
+            let entry = m.get(&self.ip).copied().unwrap_or((0, 0, 0));
+            if entry.0 != 0 && time.saturating_sub(entry.0) >= 60 {
+                m.remove(&self.ip);
+                (0, 0, 0)
+            } else {
+                entry
+            }
+        };
 
         let res = if failure.2 > 30 {
             self.send_login_error("Too many wrong attempts").await;
@@ -4937,14 +4998,33 @@ impl Connection<'_> {
     #[cfg(windows)]
     async fn handle_elevation_request(&mut self, para: portable_client::StartPara) {
         let mut err;
-        if !self.keyboard {
+        if !self.peer_keyboard_enabled() {
             err = "No permission".to_string();
         } else {
+            let is_logon = matches!(para, portable_client::StartPara::Logon(_, _));
+            if is_logon {
+                let decision =
+                    evaluate_os_credential_policy(FailureScope::TerminalOsLogin, get_time());
+                if !decision.allowed {
+                    err = decision
+                        .login_error
+                        .unwrap_or_else(|| "Too many wrong attempts".to_string());
+                    let mut misc = Misc::new();
+                    misc.set_elevation_response(err);
+                    let mut msg = Message::new();
+                    msg.set_misc(misc);
+                    self.send(msg).await;
+                    self.update_auto_disconnect_timer();
+                    return;
+                }
+            }
             err = "No need to elevate".to_string();
             if !crate::platform::is_installed() && !portable_client::running() {
-                err = portable_client::start_portable_service(para)
-                    .err()
-                    .map_or("".to_string(), |e| e.to_string());
+                let res = portable_client::start_portable_service(para);
+                if is_logon && res.is_err() {
+                    record_os_credential_failure(FailureScope::TerminalOsLogin);
+                }
+                err = res.err().map_or("".to_string(), |e| e.to_string());
             }
         }
 
@@ -5084,7 +5164,7 @@ impl Connection<'_> {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn change_resolution(&mut self, d: Option<usize>, r: &Resolution) {
-        if self.keyboard {
+        if self.peer_keyboard_enabled() {
             if let Ok(displays) = display_service::try_get_displays() {
                 let display_idx = d.unwrap_or(self.display_idx);
                 if let Some(display) = displays.get(display_idx) {
@@ -5301,6 +5381,12 @@ impl Connection<'_> {
                         self.inner.clone(),
                         self.can_sub_clipboard_service(),
                     );
+                    #[cfg(feature = "unix-file-copy-paste")]
+                    s.write().unwrap().subscribe(
+                        super::clipboard_service::FILE_NAME,
+                        self.inner.clone(),
+                        self.can_sub_file_clipboard_service(),
+                    );
                 }
             }
         }
@@ -5332,7 +5418,7 @@ impl Connection<'_> {
             < hbb_common::get_version_number("1.2.4")
         {
             if let Ok(q) = o.privacy_mode.enum_value() {
-                if self.keyboard {
+                if self.peer_keyboard_enabled() {
                     match q {
                         BoolOption::Yes => {
                             self.turn_on_privacy("".to_owned()).await;
@@ -5346,7 +5432,7 @@ impl Connection<'_> {
             }
         }
         if let Ok(q) = o.block_input.enum_value() {
-            if self.keyboard && self.block_input {
+            if self.peer_keyboard_enabled() && self.block_input {
                 match q {
                     BoolOption::Yes => {
                         self.tx_input.send(MessageInput::BlockOn).ok();

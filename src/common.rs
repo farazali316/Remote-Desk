@@ -1313,9 +1313,9 @@ fn get_api_server_(api: String, custom: String) -> String {
             } else {
                 s
             };
-            return format!("http://{}:{}", s, config::RENDEZVOUS_PORT - 2);
+            return format!("https://{}:{}", s, config::RENDEZVOUS_PORT - 2);
         } else {
-            return format!("http://{}", s);
+            return format!("https://{}", s);
         }
     }
     "https://admin.rustdesk.com".to_owned()
@@ -1821,25 +1821,7 @@ async fn post_request_(
             }
             Err(e) => {
                 if (tls_type.is_none() || danger_accept_invalid_cert.is_none()) && e.is_request() {
-                    if danger_accept_invalid_cert.is_none() {
-                        api_log!(
-                            warn,
-                            url,
-                            API_LOG_INTERVAL,
-                            "HTTP request failed: {}, try again, danger accept invalid cert",
-                            api_error_for_log(url, format_args!("{e:?}"))
-                        );
-                        post_request_(
-                            url,
-                            tls_url,
-                            body,
-                            header,
-                            tls_type,
-                            Some(true),
-                            original_danger_accept_invalid_cert,
-                        )
-                        .await
-                    } else {
+                    if tls_type.is_none() {
                         api_log!(
                             warn,
                             url,
@@ -1854,6 +1836,24 @@ async fn post_request_(
                             header,
                             Some(TlsType::NativeTls),
                             original_danger_accept_invalid_cert,
+                            original_danger_accept_invalid_cert,
+                        )
+                        .await
+                    } else {
+                        api_log!(
+                            warn,
+                            url,
+                            API_LOG_INTERVAL,
+                            "HTTP request failed: {}, try again, danger accept invalid cert",
+                            api_error_for_log(url, format_args!("{e:?}"))
+                        );
+                        post_request_(
+                            url,
+                            tls_url,
+                            body,
+                            header,
+                            tls_type,
+                            Some(true),
                             original_danger_accept_invalid_cert,
                         )
                         .await
@@ -1937,26 +1937,7 @@ async fn get_http_response_async(
             }
             Err(e) => {
                 if (tls_type.is_none() || danger_accept_invalid_cert.is_none()) && e.is_request() {
-                    if danger_accept_invalid_cert.is_none() {
-                        api_log!(
-                            warn,
-                            url,
-                            API_LOG_INTERVAL,
-                            "HTTP request failed: {}, try again, danger accept invalid cert",
-                            api_error_for_log(url, format_args!("{e:?}"))
-                        );
-                        get_http_response_async(
-                            url,
-                            tls_url,
-                            method,
-                            body,
-                            header,
-                            tls_type,
-                            Some(true),
-                            original_danger_accept_invalid_cert,
-                        )
-                        .await
-                    } else {
+                    if tls_type.is_none() {
                         api_log!(
                             warn,
                             url,
@@ -1972,6 +1953,25 @@ async fn get_http_response_async(
                             header,
                             Some(TlsType::NativeTls),
                             original_danger_accept_invalid_cert,
+                            original_danger_accept_invalid_cert,
+                        )
+                        .await
+                    } else {
+                        api_log!(
+                            warn,
+                            url,
+                            API_LOG_INTERVAL,
+                            "HTTP request failed: {}, try again, danger accept invalid cert",
+                            api_error_for_log(url, format_args!("{e:?}"))
+                        );
+                        get_http_response_async(
+                            url,
+                            tls_url,
+                            method,
+                            body,
+                            header,
+                            tls_type,
+                            Some(true),
                             original_danger_accept_invalid_cert,
                         )
                         .await
@@ -2328,7 +2328,11 @@ async fn secure_tcp_impl(conn: &mut Stream, key: &str, log_on_success: bool) -> 
     if use_ws() {
         return Ok(());
     }
-    key_exchange(conn, key, log_on_success).await.map(|_| ())
+    let secured = key_exchange(conn, key, log_on_success).await?;
+    if !secured && !key.is_empty() {
+        bail!("Handshake failed: rendezvous server did not complete key exchange");
+    }
+    Ok(())
 }
 
 /// The server's key exchange on `conn`. `Ok(true)` once the stream is encrypted. `Ok(false)`
@@ -3306,7 +3310,7 @@ mod tests {
     fn test_api_server_from_bare_ipv6_rendezvous_server() {
         assert_eq!(
             get_api_server_("".to_owned(), "2001:db8::1".to_owned()),
-            "http://[2001:db8::1]:21114"
+            "https://[2001:db8::1]:21114"
         );
     }
 
@@ -3468,10 +3472,10 @@ mod tests {
         let mut conn = connect(&host).await;
         assert!(secure_tcp_required(&mut conn, &key).await.is_err());
         assert!(!conn.is_secured());
-        // The legacy call tolerates the same server, and the stream stays in the clear.
+        // With a configured key, secure_tcp also fails closed rather than downgrading to plaintext.
         let host = rendezvous_stub(serve).await;
         let mut conn = connect(&host).await;
-        secure_tcp(&mut conn, &key).await.unwrap();
+        assert!(secure_tcp(&mut conn, &key).await.is_err());
         assert!(!conn.is_secured());
 
         let host = rendezvous_stub(serve).await;

@@ -339,6 +339,25 @@ const BLOCKED_CONFIG_OPTIONS: &[&str] = &[
     keys::OPTION_WINDOWS_SERVICE_VIDEO_SAVE_DIRECTORY,
     "stop-service",
     "reg_recovery",
+    // Local security policy and capabilities (prevent remote weakening via heartbeat).
+    keys::OPTION_DIRECT_SERVER,
+    keys::OPTION_DIRECT_ACCESS_PORT,
+    keys::OPTION_ACCESS_MODE,
+    keys::OPTION_APPROVE_MODE,
+    keys::OPTION_VERIFICATION_METHOD,
+    keys::OPTION_WHITELIST,
+    keys::OPTION_IP_BLACKLIST,
+    keys::OPTION_ID_WHITELIST,
+    "allow-hide-cm",
+    keys::OPTION_ENABLE_KEYBOARD,
+    keys::OPTION_ENABLE_FILE_TRANSFER,
+    keys::OPTION_ENABLE_TERMINAL,
+    keys::OPTION_ENABLE_TUNNEL,
+    keys::OPTION_ENABLE_REMOTE_RESTART,
+    keys::OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION,
+    keys::OPTION_ALLOW_MCP_SERVER,
+    keys::OPTION_ALLOW_AUTO_UPDATE,
+    keys::OPTION_ALLOW_DRM_CAPTURE,
 ];
 
 fn filter_config_options(options: &mut HashMap<String, String>) {
@@ -626,33 +645,17 @@ mod strategy_tests {
 
     #[test]
     fn existing_and_unknown_policy_options_are_preserved() {
-        let policy_keys = [
-            // Existing server strategy options.
-            "access-mode",
-            "enable-keyboard",
+        let preserved_keys = [
             "enable-remote-printer",
             "enable-clipboard",
-            "enable-file-transfer",
             "enable-audio",
-            "enable-terminal",
-            "enable-tunnel",
-            "enable-remote-restart",
             "enable-record-session",
             "enable-block-input",
             "enable-privacy-mode",
             "enable-camera",
-            "allow-remote-config-modification",
-            "approve-mode",
-            "verification-method",
             "temporary-password-length",
             "allow-numeric-one-time-password",
-            "allow-hide-cm",
             "enable-lan-discovery",
-            "direct-server",
-            "direct-access-port",
-            "whitelist",
-            "ip-blacklist",
-            "id-whitelist",
             "allow-auto-disconnect",
             "auto-disconnect-timeout",
             "allow-remove-wallpaper",
@@ -663,12 +666,36 @@ mod strategy_tests {
             // Future strategy option.
             "future-strategy-option",
         ];
+        let blocked_keys = [
+            "access-mode",
+            "enable-keyboard",
+            "enable-file-transfer",
+            "enable-terminal",
+            "enable-tunnel",
+            "enable-remote-restart",
+            "allow-remote-config-modification",
+            "approve-mode",
+            "verification-method",
+            "allow-hide-cm",
+            "direct-server",
+            "direct-access-port",
+            "whitelist",
+            "ip-blacklist",
+            "id-whitelist",
+            "allow-mcp-server",
+            "allow-auto-update",
+            "allow-drm-capture",
+        ];
         for value in ["Y", "N", ""] {
-            let mut options: HashMap<_, _> = policy_keys
+            let mut options: HashMap<_, _> = preserved_keys
+                .into_iter()
+                .chain(blocked_keys)
+                .map(|key| (key.to_owned(), value.to_owned()))
+                .collect();
+            let expected: HashMap<_, _> = preserved_keys
                 .into_iter()
                 .map(|key| (key.to_owned(), value.to_owned()))
                 .collect();
-            let expected = options.clone();
             filter_config_options(&mut options);
             assert_eq!(options, expected);
         }

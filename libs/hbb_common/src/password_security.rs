@@ -209,6 +209,72 @@ fn decrypt(v: &[u8]) -> Result<Vec<u8>, ()> {
     }
 }
 
+const FORMAT_V2: u8 = 2;
+
+fn load_or_create_local_master_key() -> Option<[u8; 32]> {
+    use std::io::{Read, Write};
+    static LOCAL_KEY: std::sync::OnceLock<Option<[u8; 32]>> = std::sync::OnceLock::new();
+    *LOCAL_KEY.get_or_init(|| {
+        let path = Config::path("local.key");
+        if let Ok(mut f) = std::fs::File::open(&path) {
+            let mut buf = [0u8; 32];
+            if f.read_exact(&mut buf).is_ok() {
+                return Some(buf);
+            }
+        }
+        let key = sodiumoxide::randombytes::randombytes(32);
+        if key.len() != 32 {
+            return None;
+        }
+        let mut arr = [0u8; 32];
+        arr.copy_from_slice(&key);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&path) {
+            Ok(mut f) => {
+                if f.write_all(&arr).is_ok() {
+                    return Some(arr);
+                }
+            }
+            Err(_) => {
+                // Another thread/process may have created it concurrently.
+                if let Ok(mut f) = std::fs::File::open(&path) {
+                    let mut buf = [0u8; 32];
+                    if f.read_exact(&mut buf).is_ok() {
+                        return Some(buf);
+                    }
+                }
+            }
+        }
+        None
+    })
+}
+
+fn derive_v2_key(uuid: &[u8]) -> Option<sodiumoxide::crypto::secretbox::Key> {
+    use sodiumoxide::crypto::{generichash, secretbox};
+    let master = load_or_create_local_master_key()?;
+    let mut state = generichash::State::new(Some(secretbox::KEYBYTES), Some(&master)).ok()?;
+    state.update(b"rustdesk-local-secret-v2").ok()?;
+    state.update(uuid).ok()?;
+    let digest = state.finalize().ok()?;
+    let mut out = [0u8; secretbox::KEYBYTES];
+    out.copy_from_slice(digest.as_ref());
+    Some(secretbox::Key(out))
+}
+
 pub fn symmetric_crypt(data: &[u8], encrypt: bool) -> Result<Vec<u8>, ()> {
     use sodiumoxide::crypto::secretbox;
     use std::convert::TryInto;
@@ -216,18 +282,39 @@ pub fn symmetric_crypt(data: &[u8], encrypt: bool) -> Result<Vec<u8>, ()> {
     let uuid = crate::get_uuid();
     let mut keybuf = uuid.clone();
     keybuf.resize(secretbox::KEYBYTES, 0);
-    let key = secretbox::Key(keybuf.try_into().map_err(|_| ())?);
+    let legacy_key = secretbox::Key(keybuf.try_into().map_err(|_| ())?);
 
     if encrypt {
         let nonce = secretbox::gen_nonce();
-        let encrypted = secretbox::seal(data, &nonce, &key);
+        if let Some(v2_key) = derive_v2_key(&uuid) {
+            let encrypted = secretbox::seal(data, &nonce, &v2_key);
+            let mut output = Vec::with_capacity(1 + nonce.0.len() + encrypted.len());
+            output.push(FORMAT_V2);
+            output.extend(nonce.0);
+            output.extend(encrypted);
+            return Ok(output);
+        }
+        let encrypted = secretbox::seal(data, &nonce, &legacy_key);
         let mut output = Vec::with_capacity(1 + nonce.0.len() + encrypted.len());
         output.push(FORMAT_V1);
         output.extend(nonce.0);
         output.extend(encrypted);
         Ok(output)
     } else {
-        let res = open_secretbox_payload(data, &key);
+        if data.first() == Some(&FORMAT_V2)
+            && data.len() >= 1 + secretbox::NONCEBYTES + secretbox::MACBYTES
+        {
+            if let Some(v2_key) = derive_v2_key(&uuid) {
+                let mut nonce = [0u8; secretbox::NONCEBYTES];
+                nonce.copy_from_slice(&data[1..1 + secretbox::NONCEBYTES]);
+                if let Ok(decrypted) =
+                    secretbox::open(&data[1 + secretbox::NONCEBYTES..], &secretbox::Nonce(nonce), &v2_key)
+                {
+                    return Ok(decrypted);
+                }
+            }
+        }
+        let res = open_secretbox_payload(data, &legacy_key);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if res.is_err() {
             // Fallback: try pk if uuid decryption failed (in case encryption used pk due to machine_uid failure)
@@ -469,8 +556,8 @@ mod test {
         let encrypted1 = symmetric_crypt(data, true).unwrap();
         let encrypted2 = symmetric_crypt(data, true).unwrap();
 
-        assert_eq!(encrypted1.first(), Some(&FORMAT_V1));
-        assert_eq!(encrypted2.first(), Some(&FORMAT_V1));
+        assert!(matches!(encrypted1.first(), Some(&FORMAT_V2 | &FORMAT_V1)));
+        assert!(matches!(encrypted2.first(), Some(&FORMAT_V2 | &FORMAT_V1)));
         assert_eq!(
             encrypted1.len(),
             1 + secretbox::NONCEBYTES + data.len() + secretbox::MACBYTES

@@ -296,7 +296,6 @@ pub fn encode_resize_message(rows: u16, cols: u16) -> Vec<u8> {
 pub fn get_default_shell() -> String {
     // Try PowerShell Core first (absolute paths only)
     let pwsh_paths = [
-        "pwsh.exe",
         r"C:\Program Files\PowerShell\7\pwsh.exe",
         r"C:\Program Files\PowerShell\6\pwsh.exe",
     ];
