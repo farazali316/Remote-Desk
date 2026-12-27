@@ -16,9 +16,6 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: read
-
 # NOTE: F-Droid builder script 'flutter/build_fdroid.sh' reads environment
 # variables from this workflow!
 #
@@ -124,8 +121,6 @@ jobs:
     needs: [validate-update-metadata-keys]
     runs-on: ubuntu-latest
 
-    permissions:
-      contents: write
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -158,12 +153,16 @@ jobs:
             rustdesk.sbom.json
 
   generate-bridge:
+    permissions:
+      contents: read
     needs: [validate-update-metadata-keys]
     uses: ./.github/workflows/bridge.yml
     with:
       use-cache: ${{ !inputs.upload-artifact }}
 
   build-RustDeskTempTopMostWindow:
+    permissions:
+      contents: read
     needs: [validate-update-metadata-keys]
     uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
     strategy:
@@ -186,8 +185,6 @@ jobs:
       target_version: Windows10
 
   build-for-windows-flutter:
-    permissions:
-      contents: write
     name: ${{ matrix.job.target }}
     needs: [build-RustDeskTempTopMostWindow, generate-bridge]
     runs-on: ${{ matrix.job.os }}
@@ -695,8 +692,6 @@ jobs:
 
   # The fallback for the flutter version, we use Sciter for 32bit Windows.
   build-for-windows-sciter:
-    permissions:
-      contents: write
     if: ${{ !inputs.skip-legacy }}
     name: ${{ matrix.job.target }} (${{ matrix.job.os }})
     needs: [validate-update-metadata-keys]
@@ -930,8 +925,6 @@ jobs:
             ./SignOutput/rustdesk-*.exe
 
   build-rustdesk-ios:
-    permissions:
-      contents: write
     if: ${{ inputs.upload-artifact }}
     name: build rustdesk ios ipa
     runs-on: ${{ matrix.job.os }}
@@ -1071,8 +1064,6 @@ jobs:
 
 
   build-for-macOS:
-    permissions:
-      contents: write
     name: ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
     needs: [generate-bridge]
@@ -1404,9 +1395,6 @@ jobs:
     concurrency:
       group: signed-update-${{ inputs.upload-tag }}
       cancel-in-progress: false
-    permissions:
-      # Required to inspect and publish signed release assets for the target tag.
-      contents: write
     steps:
       - name: Refuse to replace published update metadata
         shell: bash
@@ -1538,8 +1526,6 @@ jobs:
       - build-for-windows-flutter
       - build-for-windows-sciter
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     if: ${{ inputs.upload-artifact && !inputs.skip-legacy }}
     steps:
       - name: Download artifacts
@@ -1621,8 +1607,6 @@ jobs:
           files: rustdesk-${{ env.VERSION }}-unsigned.tar.gz
 
   build-rustdesk-android:
-    permissions:
-      contents: write
     needs: [generate-bridge]
     name: build rustdesk android apk ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
@@ -1958,8 +1942,6 @@ jobs:
             signed-apk/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.apk
 
   build-rustdesk-android-universal:
-    permissions:
-      contents: write
     needs: [build-rustdesk-android]
     name: build rustdesk android universal apk
     if: ${{ inputs.upload-artifact }}
@@ -2163,8 +2145,6 @@ jobs:
             signed-apk/rustdesk-${{ env.VERSION }}-universal${{ env.suffix }}.apk
 
   build-rustdesk-linux:
-    permissions:
-      contents: write
     needs: [generate-bridge]
     name: build rustdesk linux ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.on }}
@@ -2653,8 +2633,6 @@ jobs:
   # the drm backend and libdrmtap, off until allow-drm-capture is on.
   # Built only when uploading (nightly, tags), as build-rustdesk-linux builds aarch64.
   build-rustdesk-linux-riscv64:
-    permissions:
-      contents: write
     if: ${{ inputs.upload-artifact && !inputs.skip-legacy }}
     needs: [generate-bridge]
     name: build rustdesk linux riscv64
@@ -2942,8 +2920,6 @@ jobs:
           path: ${{ env.DEB }}
 
   build-rustdesk-linux-sciter:
-    permissions:
-      contents: write
     if: ${{ inputs.upload-artifact && !inputs.skip-legacy }}
     needs: [validate-update-metadata-keys]
     runs-on: ${{ matrix.job.on }}
@@ -3211,8 +3187,6 @@ jobs:
           path: rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}-sciter.deb
 
   build-appimage:
-    permissions:
-      contents: write
     name: Build appimage ${{ matrix.job.target }}
     needs: [build-rustdesk-linux]
     runs-on: ubuntu-22.04
@@ -3267,8 +3241,6 @@ jobs:
             ./appimage/rustdesk-${{ env.VERSION }}-*.AppImage
 
   build-flatpak:
-    permissions:
-      contents: write
     name: Build flatpak ${{ matrix.job.target }}${{ matrix.job.suffix }}
     needs:
       - build-rustdesk-linux
